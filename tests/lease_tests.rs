@@ -170,6 +170,55 @@ mod lease_tests {
 		mock.assert();
 	}
 
+	async fn assert_bad_request(body: Vec<u8>, expected: &str) {
+		let client = VssClient::new(mockito::server_url(), retry_policy(3));
+		for path in ["/getLease", "/acquireLease"] {
+			let mock = mockito::mock("POST", path)
+				.with_status(400)
+				.with_header("vss-protocol-version", "0")
+				.with_body(&body)
+				.expect(1)
+				.create();
+
+			let result = match path {
+				"/getLease" => client.get_lease(&Default::default()).await.map(drop),
+				_ => client.acquire_lease(&Default::default()).await.map(drop),
+			};
+
+			assert!(
+				matches!(&result, Err(VssError::InvalidRequestError(m)) if m == expected),
+				"{path}: {result:?}"
+			);
+			mock.assert();
+		}
+	}
+
+	#[tokio::test]
+	async fn test_unknown_lease_route_is_an_invalid_request() {
+		assert_bad_request(b"Invalid request path.".to_vec(), "Invalid request path.").await;
+	}
+
+	#[tokio::test]
+	async fn test_empty_bad_request_is_an_invalid_request() {
+		assert_bad_request(Vec::new(), "").await;
+	}
+
+	#[tokio::test]
+	async fn test_protobuf_invalid_request_is_not_retried() {
+		let response = ErrorResponse {
+			error_code: ErrorCode::InvalidRequestException.into(),
+			message: "refused".to_string(),
+		};
+		assert_bad_request(response.encode_to_vec(), "refused").await;
+	}
+
+	#[tokio::test]
+	async fn test_plain_text_bad_request_is_capped_before_a_split_character() {
+		let prefix = "a".repeat(1023);
+		let body = format!("{prefix}\u{20ac}{}", "b".repeat(4096));
+		assert_bad_request(body.into_bytes(), &prefix).await;
+	}
+
 	fn respond(stream: &mut TcpStream, body: &[u8]) {
 		let head = format!(
 			"HTTP/1.1 200 OK\r\nvss-protocol-version: 0\r\nconnection: keep-alive\r\ncontent-length: {}\r\n\r\n",

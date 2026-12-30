@@ -407,8 +407,7 @@ mod tests {
 			.await;
 		assert!(matches!(list_result.unwrap_err(), VssError::AuthError { .. }));
 
-		// Verify 4 requests hit the server
-		mock_server.expect(4).assert();
+		mock_server.expect(8).assert();
 	}
 
 	struct FailingHeaderProvider {}

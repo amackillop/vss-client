@@ -24,6 +24,9 @@ pub trait VssHeaderProvider: Send + Sync {
 	async fn get_headers(
 		&self, request: &[u8],
 	) -> Result<HashMap<String, String>, VssHeaderProviderError>;
+
+	/// Discards cached credentials. Called after a request fails with an authentication error.
+	fn invalidate_cache(&self) {}
 }
 
 /// Errors around providing headers for each VSS request.
@@ -44,6 +47,13 @@ pub enum VssHeaderProviderError {
 		/// The error message.
 		error: String,
 	},
+	/// A response to the provider's own request exceeded its body limit.
+	ResponseBodyTooLarge {
+		/// The HTTP status of the response. Any 2xx status is reported as 200.
+		status: i32,
+		/// The limit that was exceeded, in bytes.
+		limit: usize,
+	},
 	/// An application-level error occurred specific to the header provider functionality.
 	InternalError {
 		/// The error message.
@@ -62,6 +72,9 @@ impl Display for VssHeaderProviderError {
 			},
 			Self::AuthorizationError { error } => {
 				write!(f, "authorization was refused: {}", error)
+			},
+			Self::ResponseBodyTooLarge { status, limit } => {
+				write!(f, "body of response with status {} exceeded {} bytes", status, limit)
 			},
 			Self::InternalError { error } => {
 				write!(f, "internal error: {}", error)

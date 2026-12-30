@@ -3,6 +3,8 @@ use prost::{DecodeError, Message};
 use std::error::Error;
 use std::fmt::{Display, Formatter};
 
+const MAX_ERROR_MESSAGE_LEN: usize = 1024;
+
 /// When there is an error while writing to VSS storage, the response contains a relevant error code.
 /// A mapping from a VSS server error codes. Refer to [`ErrorResponse`] docs for more
 /// information regarding each error code and corresponding use-cases.
@@ -29,6 +31,14 @@ pub enum VssError {
 	/// Please refer to [`ErrorCode::InternalServerException`].
 	InternalServerError(String),
 
+	/// A response body exceeded the client's limit and was discarded.
+	ResponseBodyTooLarge {
+		/// The HTTP status of the response. Any 2xx status is reported as 200.
+		status: i32,
+		/// The limit that was exceeded, in bytes.
+		limit: usize,
+	},
+
 	/// There is an unknown error, it could be a client-side bug, unrecognized error-code, network error
 	/// or something else.
 	InternalError(String),
@@ -45,7 +55,18 @@ pub enum VssError {
 impl VssError {
 	/// Create new instance of `VssError`
 	pub fn new(status_code: i32, payload: Vec<u8>) -> VssError {
-		match ErrorResponse::decode(&payload[..]) {
+		let decoded = ErrorResponse::decode(&payload[..]).map(|mut error_response| {
+			truncate_on_char_boundary(&mut error_response.message, MAX_ERROR_MESSAGE_LEN);
+			error_response
+		});
+		match decoded {
+			// vss-server answers an unknown route with a 400 and a plain-text body.
+			Ok(error_response)
+				if status_code == 400 && error_response.error_code() == ErrorCode::Unknown =>
+			{
+				invalid_request(error_response.message, &payload)
+			},
+			Err(_) if status_code == 400 => invalid_request(String::new(), &payload),
 			Ok(error_response) => VssError::from(error_response),
 			Err(e) => {
 				let message = format!(
@@ -56,6 +77,25 @@ impl VssError {
 			},
 		}
 	}
+}
+
+fn invalid_request(decoded_message: String, payload: &[u8]) -> VssError {
+	let mut message = if decoded_message.is_empty() {
+		String::from_utf8_lossy(payload).into_owned()
+	} else {
+		decoded_message
+	};
+	truncate_on_char_boundary(&mut message, MAX_ERROR_MESSAGE_LEN);
+	VssError::InvalidRequestError(message)
+}
+
+fn truncate_on_char_boundary(text: &mut String, max_len: usize) {
+	if text.len() > max_len {
+		let end = (0..=max_len).rev().find(|&i| text.is_char_boundary(i)).unwrap_or(0);
+		text.truncate(end);
+	}
+	// prost reuses the buffer across duplicate fields, so a short message can own a large one.
+	text.shrink_to_fit();
 }
 
 impl Display for VssError {
@@ -96,6 +136,9 @@ impl Display for VssError {
 			},
 			VssError::VSSVersionMismatchError { version_served: None, version_expected: _ } => {
 				write!(f, "The server did not set the `vss-protocol-version` header")
+			},
+			VssError::ResponseBodyTooLarge { status, limit } => {
+				write!(f, "Body of response with status {} exceeded {} bytes", status, limit)
 			},
 			VssError::InternalError(message) => {
 				write!(f, "InternalError: {}", message)
@@ -138,6 +181,73 @@ impl From<DecodeError> for VssError {
 
 impl From<bitreq::Error> for VssError {
 	fn from(err: bitreq::Error) -> Self {
-		VssError::InternalError(err.to_string())
+		match err {
+			bitreq::Error::ErrorBodyOverflow { status, limit } => {
+				VssError::ResponseBodyTooLarge { status, limit }
+			},
+			err => VssError::InternalError(err.to_string()),
+		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::types::ErrorCode;
+
+	fn truncated(message: String) -> String {
+		let response = ErrorResponse { error_code: ErrorCode::ConflictException.into(), message };
+		match VssError::new(409, response.encode_to_vec()) {
+			VssError::ConflictError(message) => message,
+			other => panic!("{other:?}"),
+		}
+	}
+
+	#[test]
+	fn unknown_code_is_an_invalid_request_only_on_400() {
+		let payload = ErrorResponse { error_code: 0, message: "m".to_string() }.encode_to_vec();
+		let bad_request = VssError::new(400, payload.clone());
+		assert!(
+			matches!(&bad_request, VssError::InvalidRequestError(m) if m == "m"),
+			"{bad_request:?}"
+		);
+		let conflict = VssError::new(409, payload);
+		assert!(matches!(conflict, VssError::InternalError(_)), "{conflict:?}");
+	}
+
+	#[test]
+	fn error_message_is_capped_at_1_kib() {
+		assert_eq!(truncated("a".repeat(1024)), "a".repeat(1024));
+		assert_eq!(truncated("a".repeat(1025)), "a".repeat(1024));
+	}
+
+	#[test]
+	fn capped_error_message_releases_its_buffer() {
+		assert!(truncated("a".repeat(60 * 1024)).capacity() <= 1024);
+	}
+
+	#[test]
+	fn duplicate_message_field_releases_the_longer_buffer() {
+		let long = ErrorResponse {
+			error_code: ErrorCode::ConflictException.into(),
+			message: "a".repeat(60 * 1024),
+		};
+		let short = ErrorResponse { error_code: 0, message: "b".to_string() };
+		let payload = [long.encode_to_vec(), short.encode_to_vec()].concat();
+		match VssError::new(409, payload) {
+			VssError::ConflictError(message) => {
+				assert_eq!(message, "b");
+				assert!(message.capacity() <= 1024);
+			},
+			other => panic!("{other:?}"),
+		}
+	}
+
+	#[test]
+	fn error_message_is_cut_before_a_split_character() {
+		for wide in ["\u{e9}", "\u{20ac}", "\u{1f600}"] {
+			let prefix = "a".repeat(1023);
+			assert_eq!(truncated(format!("{prefix}{wide}tail")), prefix);
+		}
 	}
 }

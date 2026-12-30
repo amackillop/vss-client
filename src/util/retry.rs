@@ -140,14 +140,18 @@ pub struct RetryContext<'a, E: Error> {
 	error: &'a E,
 }
 
-/// Refuses to retry errors the lease protocol forbids resending, whatever the wrapped policy says.
+/// Refuses to retry errors that must not be resent, whatever the wrapped policy says.
 pub(crate) struct SkipTerminalErrors<'a, R>(pub(crate) &'a R);
 
 impl<R: RetryPolicy<E = VssError>> RetryPolicy for SkipTerminalErrors<'_, R> {
 	type E = VssError;
 	fn next_delay(&self, context: &RetryContext<Self::E>) -> Option<Duration> {
 		match context.error {
-			VssError::LeaseHeldError(..) | VssError::LeaseEpochMismatchError(..) => None,
+			VssError::LeaseHeldError(..)
+			| VssError::LeaseEpochMismatchError(..)
+			| VssError::AuthError(..)
+			| VssError::InvalidRequestError(..)
+			| VssError::ResponseBodyTooLarge { .. } => None,
 			_ => self.0.next_delay(context),
 		}
 	}

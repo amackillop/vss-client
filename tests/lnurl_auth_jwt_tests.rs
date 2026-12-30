@@ -7,9 +7,14 @@ mod lnurl_auth_jwt_tests {
 	use mockito::Matcher;
 	use serde_json::json;
 	use std::collections::HashMap;
-	use std::time::SystemTime;
+	use std::sync::Arc;
+	use std::time::{Duration, SystemTime};
+	use vss_client_ng::client::VssClient;
+	use vss_client_ng::error::VssError;
 	use vss_client_ng::headers::LnurlAuthToJwtProvider;
 	use vss_client_ng::headers::VssHeaderProvider;
+	use vss_client_ng::types::GetObjectRequest;
+	use vss_client_ng::util::retry::{ExponentialBackoffRetryPolicy, RetryPolicy};
 
 	const APPLICATION_JSON: &'static str = "application/json";
 
@@ -101,5 +106,90 @@ mod lnurl_auth_jwt_tests {
 			lnurl.assert();
 			lnurl_verification.assert();
 		}
+	}
+
+	fn provider() -> LnurlAuthToJwtProvider {
+		let parent_key = Xpriv::new_master(Network::Testnet, &[0xab; 32]).unwrap();
+		LnurlAuthToJwtProvider::new(parent_key, mockito::server_url(), HashMap::new())
+	}
+
+	fn lnurl() -> String {
+		format!("{}/verify?tag=login&k1={}", mockito::server_url(), "ab".repeat(32))
+	}
+
+	async fn assert_login_too_large(expected_status: i32, expected_limit: usize) {
+		let client = VssClient::new_with_headers(
+			"http://unused.invalid".to_string(),
+			ExponentialBackoffRetryPolicy::new(Duration::from_millis(1)).with_max_attempts(3),
+			Arc::new(provider()),
+		);
+
+		let result = client.get_object(&GetObjectRequest::default()).await;
+
+		assert!(
+			matches!(
+				result,
+				Err(VssError::ResponseBodyTooLarge { status, limit })
+					if status == expected_status && limit == expected_limit
+			),
+			"{result:?}"
+		);
+	}
+
+	#[tokio::test]
+	async fn test_oversized_lnurl_body_is_not_retried() {
+		for (status, len, limit) in
+			[(500, 128 * 1024, 64 * 1024), (200, 16 * 1024 * 1024 + 1, 16 * 1024 * 1024)]
+		{
+			let lnurl_request = mockito::mock("GET", "/")
+				.with_status(status)
+				.with_body(vec![b'a'; len])
+				.expect(1)
+				.create();
+
+			assert_login_too_large(status as i32, limit).await;
+
+			lnurl_request.assert();
+		}
+	}
+
+	#[tokio::test]
+	async fn test_oversized_auth_body_is_not_retried() {
+		for (status, len, limit) in
+			[(500, 128 * 1024, 64 * 1024), (200, 16 * 1024 * 1024 + 1, 16 * 1024 * 1024)]
+		{
+			let lnurl_request = mockito::mock("GET", "/").with_body(lnurl()).expect(1).create();
+			let auth_request = mockito::mock("GET", "/verify")
+				.match_query(Matcher::Any)
+				.with_status(status)
+				.with_body(vec![b'a'; len])
+				.expect(1)
+				.create();
+
+			assert_login_too_large(status as i32, limit).await;
+
+			lnurl_request.assert();
+			auth_request.assert();
+		}
+	}
+
+	#[tokio::test]
+	async fn test_invalidation_logs_in_again() {
+		let jwt = jwt_with_expiry(u64::from(u32::MAX));
+		let lnurl_request = mockito::mock("GET", "/").with_body(lnurl()).expect(2).create();
+		let auth_request = mockito::mock("GET", "/verify")
+			.match_query(Matcher::Any)
+			.with_body(lnurl_auth_response(&jwt))
+			.expect(2)
+			.create();
+		let provider = provider();
+
+		provider.get_headers(&[]).await.unwrap();
+		provider.get_headers(&[]).await.unwrap();
+		provider.invalidate_cache();
+		provider.get_headers(&[]).await.unwrap();
+
+		lnurl_request.assert();
+		auth_request.assert();
 	}
 }

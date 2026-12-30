@@ -1,3 +1,4 @@
+use crate::client::MAX_ERROR_BODY_SIZE;
 use crate::headers::{VssHeaderProvider, VssHeaderProviderError};
 use async_trait::async_trait;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -91,9 +92,9 @@ impl LnurlAuthToJwtProvider {
 		let lnurl_request = bitreq::get(&self.url)
 			.with_headers(self.default_headers.clone())
 			.with_timeout(DEFAULT_TIMEOUT_SECS)
-			.with_max_body_size(Some(MAX_RESPONSE_BODY_SIZE));
-		let lnurl_response =
-			client.send_async(lnurl_request).await.map_err(VssHeaderProviderError::from)?;
+			.with_max_body_size(Some(MAX_RESPONSE_BODY_SIZE))
+			.with_max_error_body_size(MAX_ERROR_BODY_SIZE);
+		let lnurl_response = client.send_async(lnurl_request).await.map_err(send_error)?;
 		let lnurl_str = String::from_utf8(lnurl_response.into_bytes()).map_err(|e| {
 			VssHeaderProviderError::InvalidData {
 				error: format!("LNURL response is not valid UTF-8: {}", e),
@@ -105,9 +106,9 @@ impl LnurlAuthToJwtProvider {
 		let auth_request = bitreq::get(&signed_lnurl)
 			.with_headers(self.default_headers.clone())
 			.with_timeout(DEFAULT_TIMEOUT_SECS)
-			.with_max_body_size(Some(MAX_RESPONSE_BODY_SIZE));
-		let auth_response =
-			client.send_async(auth_request).await.map_err(VssHeaderProviderError::from)?;
+			.with_max_body_size(Some(MAX_RESPONSE_BODY_SIZE))
+			.with_max_error_body_size(MAX_ERROR_BODY_SIZE);
+		let auth_response = client.send_async(auth_request).await.map_err(send_error)?;
 		let lnurl_auth_response: LnurlAuthResponse =
 			serde_json::from_slice(&auth_response.into_bytes()).map_err(|e| {
 				VssHeaderProviderError::InvalidData {
@@ -158,6 +159,10 @@ impl VssHeaderProvider for LnurlAuthToJwtProvider {
 		let mut headers = self.default_headers.clone();
 		headers.insert(AUTHORIZATION.to_string(), format!("Bearer {}", jwt_token));
 		Ok(headers)
+	}
+
+	fn invalidate_cache(&self) {
+		*self.cached_jwt_token.write().unwrap() = None;
 	}
 }
 
@@ -261,9 +266,24 @@ impl From<bitcoin::bip32::Error> for VssHeaderProviderError {
 	}
 }
 
+fn send_error(e: bitreq::Error) -> VssHeaderProviderError {
+	match e {
+		bitreq::Error::BodyOverflow => VssHeaderProviderError::ResponseBodyTooLarge {
+			status: 200,
+			limit: MAX_RESPONSE_BODY_SIZE,
+		},
+		e => VssHeaderProviderError::from(e),
+	}
+}
+
 impl From<bitreq::Error> for VssHeaderProviderError {
 	fn from(e: bitreq::Error) -> VssHeaderProviderError {
-		VssHeaderProviderError::RequestError { error: e.to_string() }
+		match e {
+			bitreq::Error::ErrorBodyOverflow { status, limit } => {
+				VssHeaderProviderError::ResponseBodyTooLarge { status, limit }
+			},
+			e => VssHeaderProviderError::RequestError { error: e.to_string() },
+		}
 	}
 }
 
