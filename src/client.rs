@@ -3,21 +3,25 @@ use prost::Message;
 use std::collections::HashMap;
 use std::default::Default;
 use std::sync::Arc;
+use std::time::Duration;
 
 use log::trace;
 
 use crate::error::VssError;
 use crate::headers::{FixedHeaders, VssHeaderProvider};
 use crate::types::{
-	DeleteObjectRequest, DeleteObjectResponse, GetObjectRequest, GetObjectResponse,
-	ListKeyVersionsRequest, ListKeyVersionsResponse, PutObjectRequest, PutObjectResponse,
+	AcquireLeaseRequest, AcquireLeaseResponse, DeleteObjectRequest, DeleteObjectResponse,
+	GetLeaseRequest, GetLeaseResponse, GetObjectRequest, GetObjectResponse, ListKeyVersionsRequest,
+	ListKeyVersionsResponse, PutObjectRequest, PutObjectResponse, ReleaseLeaseRequest,
+	ReleaseLeaseResponse, RenewLeaseRequest, RenewLeaseResponse,
 };
-use crate::util::retry::{retry, RetryPolicy};
+use crate::util::retry::{retry, RetryPolicy, SkipTerminalErrors};
 use crate::util::KeyValueVecKeyPrinter;
 
 const APPLICATION_OCTET_STREAM: &str = "application/octet-stream";
 const CONTENT_TYPE: &str = "content-type";
 const DEFAULT_TIMEOUT_SECS: u64 = 10;
+const RENEW_LEASE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_RESPONSE_BODY_SIZE: usize = 1024 * 1024 * 1024; // 1GB
 const DEFAULT_CLIENT_CAPACITY: usize = 10;
 const PROTOCOL_VERSION_HEADER: &str = "vss-protocol-version";
@@ -101,7 +105,7 @@ impl<R: RetryPolicy<E = VssError>> VssClient<R> {
 					},
 				)
 			},
-			&self.retry_policy,
+			&SkipTerminalErrors(&self.retry_policy),
 		)
 		.await;
 		if let Err(ref e) = res {
@@ -129,7 +133,7 @@ impl<R: RetryPolicy<E = VssError>> VssClient<R> {
 				let url = format!("{}/putObjects", self.base_url);
 				self.post_request(request, &url, false).await
 			},
-			&self.retry_policy,
+			&SkipTerminalErrors(&self.retry_policy),
 		)
 		.await;
 		if let Err(ref e) = res {
@@ -155,7 +159,7 @@ impl<R: RetryPolicy<E = VssError>> VssClient<R> {
 				let url = format!("{}/deleteObject", self.base_url);
 				self.post_request(request, &url, true).await
 			},
-			&self.retry_policy,
+			&SkipTerminalErrors(&self.retry_policy),
 		)
 		.await;
 		if let Err(ref e) = res {
@@ -183,13 +187,75 @@ impl<R: RetryPolicy<E = VssError>> VssClient<R> {
 				let url = format!("{}/listKeyVersions", self.base_url);
 				self.post_request(request, &url, true).await
 			},
-			&self.retry_policy,
+			&SkipTerminalErrors(&self.retry_policy),
 		)
 		.await;
 		if let Err(ref e) = res {
 			trace!("ListKeyVersionsRequest {} failed: {}", request_id, e);
 		}
 		res
+	}
+
+	/// Reports the lease state of a store through the `GetLease` endpoint.
+	pub async fn get_lease(&self, request: &GetLeaseRequest) -> Result<GetLeaseResponse, VssError> {
+		self.lease_request("getLease", request, None).await
+	}
+
+	/// Acquires the lease of a store through the `AcquireLease` endpoint.
+	pub async fn acquire_lease(
+		&self, request: &AcquireLeaseRequest,
+	) -> Result<AcquireLeaseResponse, VssError> {
+		self.lease_request("acquireLease", request, None).await
+	}
+
+	/// Renews a held lease. Each attempt, header signing included, times out after 5 seconds.
+	pub async fn renew_lease(
+		&self, request: &RenewLeaseRequest,
+	) -> Result<RenewLeaseResponse, VssError> {
+		self.lease_request("renewLease", request, Some(RENEW_LEASE_TIMEOUT)).await
+	}
+
+	/// Releases a held lease through the `ReleaseLease` endpoint.
+	pub async fn release_lease(
+		&self, request: &ReleaseLeaseRequest,
+	) -> Result<ReleaseLeaseResponse, VssError> {
+		self.lease_request("releaseLease", request, None).await
+	}
+
+	async fn lease_request<Rq: Message, Rs: Message + Default>(
+		&self, endpoint: &str, request: &Rq, attempt_timeout: Option<Duration>,
+	) -> Result<Rs, VssError> {
+		let request_id: u64 = rand::random();
+		trace!("Sending {} request {}.", endpoint, request_id);
+		let url = format!("{}/{}", self.base_url, endpoint);
+		let res = retry(
+			|| async {
+				match attempt_timeout {
+					Some(timeout) => self.post_request_with_timeout(request, &url, timeout).await,
+					None => self.post_request(request, &url, false).await,
+				}
+			},
+			&SkipTerminalErrors(&self.retry_policy),
+		)
+		.await;
+		if let Err(ref e) = res {
+			trace!("{} request {} failed: {}", endpoint, request_id, e);
+		}
+		res
+	}
+
+	async fn post_request_with_timeout<Rq: Message, Rs: Message + Default>(
+		&self, request: &Rq, url: &str, timeout: Duration,
+	) -> Result<Rs, VssError> {
+		// Safe to drop: since bitreq 0.3.8, later non-pipelined requests skip an abandoned connection.
+		tokio::time::timeout(timeout, self.post_request(request, url, false)).await.unwrap_or_else(
+			|_| {
+				Err(VssError::InternalError(format!(
+					"Request to {} exceeded its {:?} timeout",
+					url, timeout
+				)))
+			},
+		)
 	}
 
 	async fn post_request<Rq: Message, Rs: Message + Default>(

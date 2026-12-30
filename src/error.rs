@@ -20,6 +20,12 @@ pub enum VssError {
 	/// Please refer to [`ErrorCode::AuthException`].
 	AuthError(String),
 
+	/// Please refer to [`ErrorCode::LeaseHeldException`].
+	LeaseHeldError(String),
+
+	/// Please refer to [`ErrorCode::LeaseEpochMismatchException`].
+	LeaseEpochMismatchError(String),
+
 	/// Please refer to [`ErrorCode::InternalServerException`].
 	InternalServerError(String),
 
@@ -67,6 +73,12 @@ impl Display for VssError {
 			VssError::AuthError(message) => {
 				write!(f, "Authentication or Authorization failure: {}", message)
 			},
+			VssError::LeaseHeldError(message) => {
+				write!(f, "Lease is held or its state changed: {}", message)
+			},
+			VssError::LeaseEpochMismatchError(message) => {
+				write!(f, "Lease epoch, owner, or state no longer matches: {}", message)
+			},
 			VssError::InternalServerError(message) => {
 				write!(f, "InternalServerError: {}", message)
 			},
@@ -105,6 +117,10 @@ impl From<ErrorResponse> for VssError {
 			ErrorCode::AuthException => VssError::AuthError(error_response.message),
 			ErrorCode::InternalServerException => {
 				VssError::InternalServerError(error_response.message)
+			},
+			ErrorCode::LeaseHeldException => VssError::LeaseHeldError(error_response.message),
+			ErrorCode::LeaseEpochMismatchException => {
+				VssError::LeaseEpochMismatchError(error_response.message)
 			},
 			_ => VssError::InternalError(format!(
 				"VSS responded with an unknown error code: {}, message: {}",

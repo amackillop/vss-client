@@ -131,6 +131,10 @@ pub struct PutObjectRequest {
 	/// All items within a single `PutObjectRequest` must have distinct keys.
 	#[prost(message, repeated, tag = "4")]
 	pub delete_items: ::prost::alloc::vec::Vec<KeyValue>,
+	/// Monotonic lease epoch acquired via `AcquireLease`. Required on every write once a store has a
+	/// lease row; must be omitted on unleased stores.
+	#[prost(int64, optional, tag = "5")]
+	pub lease_epoch: ::core::option::Option<i64>,
 }
 /// Server response for `PutObject` API.
 #[allow(clippy::derive_partial_eq_without_eq)]
@@ -166,6 +170,10 @@ pub struct DeleteObjectRequest {
 	/// If you wish to perform stricter checks while deleting an item, consider using `PutObject` API.
 	#[prost(message, optional, tag = "2")]
 	pub key_value: ::core::option::Option<KeyValue>,
+	/// Monotonic lease epoch acquired via `AcquireLease`. Required on every delete once a store has a
+	/// lease row; must be omitted on unleased stores.
+	#[prost(int64, optional, tag = "3")]
+	pub lease_epoch: ::core::option::Option<i64>,
 }
 /// Server response for `DeleteObject` API.
 #[allow(clippy::derive_partial_eq_without_eq)]
@@ -265,6 +273,104 @@ pub struct ErrorResponse {
 	#[prost(string, tag = "2")]
 	pub message: ::prost::alloc::string::String,
 }
+/// Request payload for the `GetLease` API.
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct GetLeaseRequest {
+	/// Keyspace identifier whose lease state is queried.
+	#[prost(string, tag = "1")]
+	pub store_id: ::prost::alloc::string::String,
+}
+/// Server response for the `GetLease` API.
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct GetLeaseResponse {
+	/// Current lease state of the store.
+	#[prost(enumeration = "LeaseState", tag = "1")]
+	pub state: i32,
+	/// Current monotonic lease epoch, or 0 when no lease row exists.
+	#[prost(int64, tag = "2")]
+	pub lease_epoch: i64,
+	/// Unix timestamp in seconds of the last lease heartbeat, when a lease row exists.
+	#[prost(int64, optional, tag = "3")]
+	pub last_heartbeat_secs: ::core::option::Option<i64>,
+	/// Whether the store has been initialized with at least one committed write or legacy data.
+	#[prost(bool, tag = "4")]
+	pub initialized: bool,
+}
+/// Request payload for the `AcquireLease` API.
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct AcquireLeaseRequest {
+	/// Keyspace identifier to lease.
+	#[prost(string, tag = "1")]
+	pub store_id: ::prost::alloc::string::String,
+	/// Random 32-byte identifier generated per client startup.
+	#[prost(bytes = "vec", tag = "2")]
+	pub owner_id: ::prost::alloc::vec::Vec<u8>,
+	/// Whether to take over a held or unleased non-empty store when preconditions match.
+	#[prost(bool, tag = "3")]
+	pub force_takeover: bool,
+	/// Whether to create a new lease row when the store is empty.
+	#[prost(bool, tag = "4")]
+	pub allow_create: bool,
+	/// Lease state observed by the caller prior to acquisition.
+	#[prost(enumeration = "LeaseState", tag = "5")]
+	pub expected_state: i32,
+	/// Lease epoch observed by the caller prior to acquisition (0 when no lease row exists).
+	#[prost(int64, tag = "6")]
+	pub expected_epoch: i64,
+	/// Optional persistent 32-byte device identifier used for same-device reclaim.
+	#[prost(bytes = "vec", optional, tag = "7")]
+	pub device_id: ::core::option::Option<::prost::alloc::vec::Vec<u8>>,
+}
+/// Server response for the `AcquireLease` API.
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct AcquireLeaseResponse {
+	/// Acquired monotonic lease epoch.
+	#[prost(int64, tag = "1")]
+	pub lease_epoch: i64,
+	/// Whether the store is initialized.
+	#[prost(bool, tag = "2")]
+	pub initialized: bool,
+}
+/// Request payload for the `RenewLease` API.
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct RenewLeaseRequest {
+	/// Keyspace identifier whose lease is renewed.
+	#[prost(string, tag = "1")]
+	pub store_id: ::prost::alloc::string::String,
+	/// Random 32-byte owner identifier holding the lease.
+	#[prost(bytes = "vec", tag = "2")]
+	pub owner_id: ::prost::alloc::vec::Vec<u8>,
+	/// Active lease epoch to renew.
+	#[prost(int64, tag = "3")]
+	pub lease_epoch: i64,
+}
+/// Server response for the `RenewLease` API.
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct RenewLeaseResponse {}
+/// Request payload for the `ReleaseLease` API.
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ReleaseLeaseRequest {
+	/// Keyspace identifier whose lease is released.
+	#[prost(string, tag = "1")]
+	pub store_id: ::prost::alloc::string::String,
+	/// Random 32-byte owner identifier holding the lease.
+	#[prost(bytes = "vec", tag = "2")]
+	pub owner_id: ::prost::alloc::vec::Vec<u8>,
+	/// Active lease epoch to release.
+	#[prost(int64, tag = "3")]
+	pub lease_epoch: i64,
+}
+/// Server response for the `ReleaseLease` API.
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ReleaseLeaseResponse {}
 /// Represents a key-value pair to be stored or retrieved.
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -286,6 +392,9 @@ pub struct KeyValue {
 	/// Clients may use a `Storable` object, serialize it and set it here.
 	#[prost(bytes = "vec", tag = "3")]
 	pub value: ::prost::alloc::vec::Vec<u8>,
+	/// Positive per-key sequence number used for retry idempotency on leased stores.
+	#[prost(int64, optional, tag = "4")]
+	pub key_seq: ::core::option::Option<i64>,
 }
 /// Represents a storable object that can be serialized and stored as `value` in `PutObjectRequest`.
 /// Only provided as a helper object for ease of use by clients.
@@ -352,6 +461,12 @@ pub enum ErrorCode {
 	NoSuchKeyException = 4,
 	/// Used when authentication fails or in case of an unauthorized request.
 	AuthException = 5,
+	/// Used when `AcquireLease` cannot take or create a lease because the store state or epoch does
+	/// not match the request preconditions.
+	LeaseHeldException = 6,
+	/// Used when a fenced write, delete, renewal, or release does not match the active lease epoch,
+	/// owner, or held state.
+	LeaseEpochMismatchException = 7,
 }
 impl ErrorCode {
 	/// String value of the enum field names used in the ProtoBuf definition.
@@ -366,6 +481,8 @@ impl ErrorCode {
 			ErrorCode::InternalServerException => "INTERNAL_SERVER_EXCEPTION",
 			ErrorCode::NoSuchKeyException => "NO_SUCH_KEY_EXCEPTION",
 			ErrorCode::AuthException => "AUTH_EXCEPTION",
+			ErrorCode::LeaseHeldException => "LEASE_HELD_EXCEPTION",
+			ErrorCode::LeaseEpochMismatchException => "LEASE_EPOCH_MISMATCH_EXCEPTION",
 		}
 	}
 	/// Creates an enum from field names used in the ProtoBuf definition.
@@ -377,6 +494,45 @@ impl ErrorCode {
 			"INTERNAL_SERVER_EXCEPTION" => Some(Self::InternalServerException),
 			"NO_SUCH_KEY_EXCEPTION" => Some(Self::NoSuchKeyException),
 			"AUTH_EXCEPTION" => Some(Self::AuthException),
+			"LEASE_HELD_EXCEPTION" => Some(Self::LeaseHeldException),
+			"LEASE_EPOCH_MISMATCH_EXCEPTION" => Some(Self::LeaseEpochMismatchException),
+			_ => None,
+		}
+	}
+}
+/// Current lease state of a store reported by `GetLease` and checked by `AcquireLease`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum LeaseState {
+	/// No lease row and no keys exist for the store.
+	Empty = 0,
+	/// No lease row exists, but keys already exist in the store.
+	UnleasedNonEmpty = 1,
+	/// A lease row exists and is currently held by an owner.
+	Held = 2,
+	/// A lease row exists and was cleanly released.
+	Released = 3,
+}
+impl LeaseState {
+	/// String value of the enum field names used in the ProtoBuf definition.
+	///
+	/// The values are not transformed in any way and thus are considered stable
+	/// (if the ProtoBuf definition does not change) and safe for programmatic use.
+	pub fn as_str_name(&self) -> &'static str {
+		match self {
+			LeaseState::Empty => "EMPTY",
+			LeaseState::UnleasedNonEmpty => "UNLEASED_NON_EMPTY",
+			LeaseState::Held => "HELD",
+			LeaseState::Released => "RELEASED",
+		}
+	}
+	/// Creates an enum from field names used in the ProtoBuf definition.
+	pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+		match value {
+			"EMPTY" => Some(Self::Empty),
+			"UNLEASED_NON_EMPTY" => Some(Self::UnleasedNonEmpty),
+			"HELD" => Some(Self::Held),
+			"RELEASED" => Some(Self::Released),
 			_ => None,
 		}
 	}

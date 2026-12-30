@@ -37,7 +37,12 @@ mod tests {
 		// Set up the mock request/response.
 		let get_request = GetObjectRequest { store_id: "store".to_string(), key: "k1".to_string() };
 		let mock_response = GetObjectResponse {
-			value: Some(KeyValue { key: "k1".to_string(), version: 2, value: b"k1v2".to_vec() }),
+			value: Some(KeyValue {
+				key: "k1".to_string(),
+				version: 2,
+				value: b"k1v2".to_vec(),
+				key_seq: None,
+			}),
 			..Default::default()
 		};
 
@@ -70,7 +75,12 @@ mod tests {
 		// Set up the mock request/response.
 		let get_request = GetObjectRequest { store_id: "store".to_string(), key: "k1".to_string() };
 		let mock_response = GetObjectResponse {
-			value: Some(KeyValue { key: "k1".to_string(), version: 2, value: b"k1v2".to_vec() }),
+			value: Some(KeyValue {
+				key: "k1".to_string(),
+				version: 2,
+				value: b"k1v2".to_vec(),
+				key_seq: None,
+			}),
 			..Default::default()
 		};
 
@@ -113,8 +123,10 @@ mod tests {
 				key: "k1".to_string(),
 				version: 2,
 				value: b"k1v3".to_vec(),
+				key_seq: None,
 			}],
 			delete_items: vec![],
+			lease_epoch: None,
 		};
 		let mock_response = PutObjectResponse::default();
 
@@ -150,7 +162,9 @@ mod tests {
 				key: "k1".to_string(),
 				version: 2,
 				value: b"k1v3".to_vec(),
+				key_seq: None,
 			}),
+			lease_epoch: None,
 		};
 		let mock_response = DeleteObjectResponse::default();
 
@@ -189,8 +203,8 @@ mod tests {
 
 		let mock_response = ListKeyVersionsResponse {
 			key_versions: vec![
-				KeyValue { key: "k1".to_string(), version: 3, value: vec![] },
-				KeyValue { key: "k2".to_string(), version: 1, value: vec![] },
+				KeyValue { key: "k1".to_string(), version: 3, value: vec![], key_seq: None },
+				KeyValue { key: "k2".to_string(), version: 1, value: vec![], key_seq: None },
 			],
 			global_version: Some(4),
 			next_page_token: Some("k2".into()),
@@ -296,8 +310,10 @@ mod tests {
 					key: "k1".to_string(),
 					version: 2,
 					value: b"k1v3".to_vec(),
+					key_seq: None,
 				}],
 				delete_items: vec![],
+				lease_epoch: None,
 			})
 			.await;
 		assert!(matches!(put_result.unwrap_err(), VssError::InvalidRequestError { .. }));
@@ -309,7 +325,9 @@ mod tests {
 					key: "k1".to_string(),
 					version: 2,
 					value: b"k1v3".to_vec(),
+					key_seq: None,
 				}),
+				lease_epoch: None,
 			})
 			.await;
 		assert!(matches!(delete_result.unwrap_err(), VssError::InvalidRequestError { .. }));
@@ -357,8 +375,10 @@ mod tests {
 					key: "k1".to_string(),
 					version: 2,
 					value: b"k1v3".to_vec(),
+					key_seq: None,
 				}],
 				delete_items: vec![],
+				lease_epoch: None,
 			})
 			.await;
 		assert!(matches!(put_result.unwrap_err(), VssError::AuthError { .. }));
@@ -370,7 +390,9 @@ mod tests {
 					key: "k1".to_string(),
 					version: 2,
 					value: b"k1v3".to_vec(),
+					key_seq: None,
 				}),
+				lease_epoch: None,
 			})
 			.await;
 		assert!(matches!(delete_result.unwrap_err(), VssError::AuthError { .. }));
@@ -435,8 +457,10 @@ mod tests {
 					key: "k1".to_string(),
 					version: 2,
 					value: b"k1v3".to_vec(),
+					key_seq: None,
 				}],
 				delete_items: vec![],
+				lease_epoch: None,
 			})
 			.await;
 		assert!(matches!(put_result.unwrap_err(), VssError::ConflictError { .. }));
@@ -474,8 +498,10 @@ mod tests {
 					key: "k1".to_string(),
 					version: 2,
 					value: b"k1v3".to_vec(),
+					key_seq: None,
 				}],
 				delete_items: vec![],
+				lease_epoch: None,
 			})
 			.await;
 		assert!(matches!(put_result.unwrap_err(), VssError::InternalServerError { .. }));
@@ -487,7 +513,9 @@ mod tests {
 					key: "k1".to_string(),
 					version: 2,
 					value: b"k1v3".to_vec(),
+					key_seq: None,
 				}),
+				lease_epoch: None,
 			})
 			.await;
 		assert!(matches!(delete_result.unwrap_err(), VssError::InternalServerError { .. }));
@@ -530,8 +558,10 @@ mod tests {
 				key: "k1".to_string(),
 				version: 2,
 				value: b"k1v3".to_vec(),
+				key_seq: None,
 			}],
 			delete_items: vec![],
+			lease_epoch: None,
 		};
 		let put_result = vss_client.put_object(&put_request).await;
 		assert!(matches!(put_result.unwrap_err(), VssError::InternalError { .. }));

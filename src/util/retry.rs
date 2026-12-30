@@ -1,3 +1,4 @@
+use crate::error::VssError;
 use rand::Rng;
 use std::error::Error;
 use std::future::Future;
@@ -137,6 +138,19 @@ pub struct RetryContext<'a, E: Error> {
 
 	/// The error encountered in the previous attempt.
 	error: &'a E,
+}
+
+/// Refuses to retry errors the lease protocol forbids resending, whatever the wrapped policy says.
+pub(crate) struct SkipTerminalErrors<'a, R>(pub(crate) &'a R);
+
+impl<R: RetryPolicy<E = VssError>> RetryPolicy for SkipTerminalErrors<'_, R> {
+	type E = VssError;
+	fn next_delay(&self, context: &RetryContext<Self::E>) -> Option<Duration> {
+		match context.error {
+			VssError::LeaseHeldError(..) | VssError::LeaseEpochMismatchError(..) => None,
+			_ => self.0.next_delay(context),
+		}
+	}
 }
 
 /// The exponential backoff strategy is a retry approach that doubles the delay between retries.
