@@ -28,7 +28,8 @@ pub enum VssError {
 	/// Please refer to [`ErrorCode::LeaseEpochMismatchException`].
 	LeaseEpochMismatchError(String),
 
-	/// Please refer to [`ErrorCode::InternalServerException`].
+	/// Please refer to [`ErrorCode::InternalServerException`]. Also returned for headerless
+	/// HTTP 429, 500, 502, 503, and 504 responses.
 	InternalServerError(String),
 
 	/// A response body exceeded the client's limit and was discarded.

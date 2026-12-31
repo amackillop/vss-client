@@ -321,10 +321,16 @@ impl<R: RetryPolicy<E = VssError>> VssClient<R> {
 			},
 			e => VssError::from(e),
 		})?;
+		let status_code = response.status_code;
+		let served_version = response.headers.get(PROTOCOL_VERSION_HEADER).map(String::as_str);
+		// Reverse proxies (e.g. nginx limit_req / upstream 5xx) omit vss-protocol-version.
+		if served_version.is_none() && matches!(status_code, 429 | 500 | 502 | 503 | 504) {
+			return Err(VssError::InternalServerError(format!(
+				"HTTP {status_code} response without {PROTOCOL_VERSION_HEADER} header"
+			)));
+		}
 		// Return early in case of version mismatch, this issue must be solved first.
-		if response.headers.get(PROTOCOL_VERSION_HEADER).map(String::as_str)
-			!= Some(PROTOCOL_VERSION)
-		{
+		if served_version != Some(PROTOCOL_VERSION) {
 			let mut response = response;
 			return Err(VssError::VSSVersionMismatchError {
 				version_served: response.headers.remove(PROTOCOL_VERSION_HEADER),
@@ -332,7 +338,6 @@ impl<R: RetryPolicy<E = VssError>> VssClient<R> {
 			});
 		}
 
-		let status_code = response.status_code;
 		let payload = response.into_bytes();
 
 		if (200..300).contains(&status_code) {
